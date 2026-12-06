@@ -190,6 +190,33 @@ def test_hammer_swing_straight_run_in(cfg, task):
     env.close()
 
 
+@pytest.mark.parametrize("task", ["plate", "nail"])
+def test_hammer_goal_overshoot_moves_only_the_contact_goal(cfg, task):
+    """goal_overshoot moves the policy's contact goal past the struck surface along the strike; the trace, its
+    calibration and the other keypoints are unchanged, and the follower still hits the target force."""
+    from tasks import TaskEnv
+
+    s = 0.02
+    base, over = TaskEnv(task, cfg, TaskCfg()), TaskEnv(task, cfg, TaskCfg(goal_overshoot=s))
+    base.reset(seed=0)
+    over.reset(seed=0)
+    tb, to = base.trace, over.trace
+    np.testing.assert_allclose(to.p, tb.p)
+    for k in ("force_target", "impact_speed"):
+        assert to.meta[k] == tb.meta[k]
+    assert to.meta["goal_overshoot"] == s and tb.meta["goal_overshoot"] == 0.0
+    assert len(to.keypoints) == len(tb.keypoints)
+    for a, b in zip(to.keypoints[:-1], tb.keypoints[:-1]):
+        np.testing.assert_allclose(a.p, b.p)
+    np.testing.assert_allclose(to.keypoints[-1].p - tb.keypoints[-1].p, -s * over.task.normal, atol=1e-12)
+    np.testing.assert_allclose(to.keypoints[-1].v, tb.keypoints[-1].v)
+    np.testing.assert_allclose(to.keypoints[-1].p, to.p[to.meta["contact_index"]] - s * over.task.normal, atol=1e-12)
+    m = _run(over)
+    assert m["hit"] and m["success"], m
+    base.close()
+    over.close()
+
+
 def test_crowned_face_makes_plate_force_tilt_tolerant(cfg):
     """With a crowned face, the follower struck 2 deg off flat still hits the target force (a flat face lands on its
     rim at that tilt and loses up to ~20%); the crown is the struck point (contact point = face apex)."""
@@ -338,82 +365,6 @@ def test_slice_obs_matches_training_env(cfg):
         assert t.observation_space.shape == e.observation_space.shape
         e.close()
         t.close()
-
-
-# --------------------------------------------------------------------------------------------------- slice_tomato
-def _tomato_env(cfg, seed=0):
-    from tasks import TaskEnv
-
-    env = TaskEnv("slice_tomato", cfg)
-    env.reset(seed=seed)
-    return env
-
-
-def _saw_depth(env, fn):
-    """Restarts the trace with the head heights from the first stroke on changed by fn(z, z_start, z_min) -> z
-    (z_start, z_min: the heights at the start of the sawing and at its lowest), with velocities to match."""
-    import copy
-
-    from traces import PHASE
-
-    tr = copy.deepcopy(env.trace)
-    k0 = int(np.argmax(tr.phase == PHASE["saw"]))
-    z = tr.p[k0:, 2]
-    tr.p[k0:, 2] = fn(z, z[0], z.min())
-    tr.v[k0:, 2] = np.gradient(tr.p[k0 - 1:, 2], tr.dt)[1:]
-    env.start_trace(tr)
-
-
-def test_tomato_trace_cuts_within_the_force_window(cfg):
-    """Following the trace cuts the tomato through, pressing between the cut and the crush force, and it opens."""
-    env = _tomato_env(cfg)
-    tc = env.task_cfg
-    for _ in range(2):
-        m = _run(env)
-        assert m["success"], m
-        assert tc.tomato_cut_force < m["force_cut_mean"] < tc.tomato_crush_force
-        assert m["force_max"] < tc.tomato_crush_force - 0.5
-        assert np.all(env.data.qpos[env.task.hinge_qadr] > 0.2)
-        env.reset()
-    env.close()
-
-
-def test_tomato_too_little_force_doesnt_cut(cfg):
-    """An edge that only grazes the tomato (pressing under the cut force) leaves it whole; a trace that finishes a
-    few mm short of the board doesn't cut it through."""
-    env = _tomato_env(cfg)
-    tc = env.task_cfg
-    # The edge skims the top of the tomato (the follower dips a mm or so below its path, short of the cut force).
-    head_z = env.task.c[2] + 2 * tc.tomato_radius + 0.5 * tc.blade_height  # the edge is this far below the head
-    _saw_depth(env, lambda z, z0, zmin: np.maximum(z, head_z))
-    m = _run(env)
-    assert m["fail_reason"] == "not_through" and m["cut_frac"] == 0.0 and m["force_max"] < env.task_cfg.tomato_cut_force
-    env.reset()
-    _saw_depth(env, lambda z, z0, zmin: np.maximum(z, zmin + 0.005))
-    m = _run(env)
-    assert m["fail_reason"] == "not_through" and 0.5 < m["cut_frac"] < 1.0
-    env.close()
-
-
-def test_tomato_too_much_force_crushes(cfg):
-    """Descending twice as steeply as the sliding cuts drives the force up to the crush force: the tomato bursts."""
-    env = _tomato_env(cfg)
-    _saw_depth(env, lambda z, z0, zmin: np.maximum(z0 - 2.0 * (z0 - z), zmin))
-    m = _run(env)
-    assert m["fail_reason"] == "crushed" and m["force_max"] >= env.task_cfg.tomato_crush_force
-    assert env.model.geom_rgba[env.task.splat_gid, 3] == 1.0  # the splat shows, the halves are hidden
-    assert np.all(env.model.geom_rgba[env.task.half_gids, 3] == 0.0)
-    env.close()
-
-
-def test_tomato_tolerates_position_errors(cfg):
-    """A cut 7 mm beside the middle still halves the tomato."""
-    env = _tomato_env(cfg)
-    n = env.task.n
-    _shift_trace(env, lambda k, p, q: (p + 0.007 * n, q))
-    m = _run(env)
-    assert m["success"], m
-    env.close()
 
 
 def test_flick_egg_settles_in_cradle(cfg):

@@ -1,13 +1,13 @@
-"""Evaluate a policy on the tasks in tasks.py: hammer a plate, hammer a nail, sweep dirt off a board, slice a loaf or a
-cherry tomato, flick an egg off a spatula into a bowl.
+"""Evaluate a policy on the tasks in tasks.py: hammer a plate, hammer a nail, sweep dirt off a board, slice a loaf,
+flick an egg off a spatula into a bowl.
 
 Examples:
   python evaluate_tasks.py --task plate --policy trace --episodes 20     # reference follower: the trace's own accuracy
   python evaluate_tasks.py --task sweep --policy trace --episodes 2 --video sweep.mp4
   python evaluate_tasks.py --task nail --ckpt runs/<name>/ckpt_best.pt --episodes 50
   python evaluate_tasks.py --task plate --ckpt runs/<name>/ckpt_best.pt --layout realistic   # out of distribution
+  python evaluate_tasks.py --task plate --ckpt runs/<name>/ckpt_best.pt --goal-overshoot 0.02   # goal 2 cm past the plate
   python evaluate_tasks.py --task slice --ckpt runs/<name>/ckpt_best.pt --episodes 20 --video slice.mp4
-  python evaluate_tasks.py --task slice_tomato --ckpt runs/<name>/ckpt_best.pt --episodes 20
   python evaluate_tasks.py --task flick --policy trace --episodes 20 --video flick.mp4
   python evaluate_tasks.py --task plate --ckpt runs/strike_jv_kpvel_1cm/ckpt_best.pt --episodes 50   # joint_vel policy
   python evaluate_tasks.py --task plate --policy trace --action-mode joint_vel   # the follower in joint velocities
@@ -45,10 +45,6 @@ COLUMNS = {
               ("bind_deg_max", "twist", "{:4.1f}deg", 1), ("bind_offset_max", "drift", "{:4.1f}mm", 1000),
               ("crush_depth_max", "pressed", "{:4.1f}mm", 1000), ("slice_ratio_mean", "slice ratio", "{:4.1f}", 1),
               ("board_force", "board", "{:5.1f}N", 1), ("fail_reason", "fail", "{}", None)],
-    "slice_tomato": [("cut_frac", "cut", "{:5.1%}", 1), ("force_cut_mean", "force", "{:4.1f}N", 1),
-                     ("force_max", "peak", "{:4.1f}N", 1), ("line_offset", "off-center", "{:4.1f}mm", 1000),
-                     ("bind_deg_max", "twist", "{:4.1f}deg", 1), ("board_force", "board", "{:5.1f}N", 1),
-                     ("fail_reason", "fail", "{}", None)],
     "flick": [("land_err", "miss", "{:4.1f}cm", 100), ("land_along", "long", "{:+5.1f}cm", 100),
               ("land_across", "side", "{:+5.1f}cm", 100), ("release_speed", "v rel", "{:4.2f}m/s", 1),
               ("release_speed_err", "v err", "{:+6.1%}", 1), ("bowl_dist", "bowl", "{:4.1f}cm", 100),
@@ -60,10 +56,6 @@ FAILS = {
               ("jammed", "jammed (blade twisted or moved sideways in the cut: orientation / position)"),
               ("off_line", "off the line (cut too far from the mark: position)"),
               ("not_through", "not through (too shallow, or ran out of time)")),
-    "slice_tomato": (("crushed", "crushed (too much force: pressed down too steeply for the sliding, or not sliding)"),
-                     ("not_through", "not through (too little force: the edge didn't press deep enough)"),
-                     ("jammed", "jammed (blade twisted or moved sideways in the cut: orientation / position)"),
-                     ("off_line", "off center (cut too far from the middle: position)")),
     "flick": (("dropped", "dropped (the egg left the cradle before the launch)"),
               ("not_released", "not released (the egg stayed on the spatula: too slow a launch or stop)"),
               ("missed", "missed the bowl (release velocity or position)"),
@@ -79,8 +71,6 @@ SUMMARY = {"plate": [("force_err", "%"), ("force_diff", "N"), ("speed_err", "%")
                      ("force_deficit", "%")],
            "slice": [("cut_frac", "%"), ("line_offset", "mm"), ("bind_deg_max", "deg"), ("bind_offset_max", "mm"),
                      ("crush_depth_max", "mm"), ("slice_ratio_mean", ""), ("board_force", "N")],
-           "slice_tomato": [("cut_frac", "%"), ("force_cut_mean", "N"), ("force_max", "N"), ("line_offset", "mm"),
-                            ("bind_deg_max", "deg"), ("board_force", "N")],
            "flick": [("land_err", "cm"), ("land_along", "cm"), ("land_across", "cm"), ("release_speed_err", "%"),
                      ("release_speed", "m/s"), ("bowl_dist", "cm")]}
 UNITS = {"%": 100, "cm": 100, "mm": 1000, "m/s": 1, "deg": 1, "N": 1, "": 1}
@@ -127,6 +117,9 @@ def main():
                         "(TaskCfg.swing_straight; default from config)")
     p.add_argument("--face-crown", type=float, default=None, metavar="M",
                    help="plate/nail: crowned hammer face, bulging this much at its center (TaskCfg.face_crown)")
+    p.add_argument("--goal-overshoot", type=float, default=None, metavar="M",
+                   help="plate/nail: move the policy's contact goal this far (m) past the struck surface, along the "
+                        "strike (TaskCfg.goal_overshoot); the trace and its calibration are unchanged")
     p.add_argument("--sweep-rule", default=None, choices=["scrub", "force"],
                    help="sweep: how dirt comes off (TaskCfg.sweep_rule; default from config)")
     p.add_argument("--scrub-len", type=float, default=None, metavar="M",
@@ -179,6 +172,8 @@ def main():
         task_cfg.swing_straight = args.swing_straight
     if args.face_crown is not None:
         task_cfg.face_crown = args.face_crown
+    if args.goal_overshoot is not None:
+        task_cfg.goal_overshoot = args.goal_overshoot
     if args.sweep_rule is not None:
         task_cfg.sweep_rule = args.sweep_rule
     if args.scrub_len is not None:
@@ -239,7 +234,7 @@ def main():
         results.append(m)
         cols = "  ".join(f"{label} {_fmt(m, key, fmt, scale)}" for key, label, fmt, scale in COLUMNS[args.task])
         end = "timeout" if m.get("timeout") else ("diverged" if m.get("diverged") else "done")
-        if args.task in ("sweep", "slice", "slice_tomato", "flick"):
+        if args.task in ("sweep", "slice", "flick"):
             kps = f"keypoints {m['keypoints_passed']}/{m['keypoints']}  "
         else:  # the hit itself rarely counts as a goal-plane crossing (the target stops the head)
             kps = f"windup goals {m['windup_passed']}/{m['windup_keypoints']}  "

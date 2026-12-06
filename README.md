@@ -197,7 +197,6 @@ the same scene. See [STRL_BASELINE.md](STRL_BASELINE.md); a trained checkpoint i
 | `nail` | hammer | hit a vertical nail straight down with a target force | the face hits the nail head first, within 1.2 cm of its axis, force within 15% |
 | `sweep` | brush with a spring bristle pad | scrub a dirty patch; stronger dirt needs more force | at least 95% of the dirt removed |
 | `slice` | kitchen knife | saw a loaf in half along a marked line | cut through every column, on the line, without crushing the loaf or jamming the knife |
-| `slice_tomato` | kitchen knife | slice a cherry tomato in half | cut through with the pressing force between the cut and crush forces, near the middle |
 | `flick` | spatula | flick an egg off the spatula into a bowl | the egg comes to rest in the bowl |
 
 - Each episode samples an instance and a **trace** (head pose, velocity and angular velocity per control step,
@@ -206,6 +205,9 @@ the same scene. See [STRL_BASELINE.md](STRL_BASELINE.md); a trained checkpoint i
 - Policies only know single goals, so the env feeds them the trace's **keypoints** one at a time as ordinary goals
   (the impact for hammering, plus two windup goals; waypoints along strokes for sweeping and slicing). It advances
   when the head crosses the current keypoint's goal plane.
+- `--goal-overshoot M` (plate, nail) moves the impact goal M past the struck surface, along the strike. A policy that
+  slows down to stop at its goal (pose-only) then still has M to go when it hits. Only the goal the policy sees moves;
+  the trace, its calibration and the scoring are unchanged, so results compare directly with the same `--seed`.
 - Tools are held as a person would hold them (handle across the fingers, the face or edge pointing the way the
   knuckles do), not at the random training grasps.
 - `--layout in_dist` (default) places fixtures within the training goal region; `realistic` puts everything on the

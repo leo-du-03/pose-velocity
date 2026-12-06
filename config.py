@@ -237,7 +237,7 @@ class EnvCfg:
 @dataclass
 class TaskCfg:
     """Task evaluation (tasks.py, evaluate_tasks.py): hammer a plate, hammer a nail, sweep dirt off a board, slice a
-    loaf or a cherry tomato."""
+    loaf, flick an egg into a bowl."""
     # "in_dist": fixtures sit where training goals do (strikes no steeper than GoalCfg.min_dir_z, the sweep board
     # raised into the goal height range). "realistic": plate and nail flat on the table struck from above, the brush
     # sweeps the tabletop itself; out of distribution for the trained policies.
@@ -268,6 +268,10 @@ class TaskCfg:
     # m the hammer's striking face bulges at its center (a crowned face, like a real hammer's); 0: flat. A flat face
     # on the rigid plate lands on its rim at the policy's ~1-2 deg of tilt, which cuts the peak force by up to ~20%.
     face_crown: float = 0.002
+    # m the policy's contact goal (the last keypoint) is moved past the struck surface, along the strike direction.
+    # The trace, the calibration and the scoring are unchanged; only the goal the policy sees moves. A pose-only
+    # policy that slows down to stop at its goal then still has this far to go when it hits. 0: off.
+    goal_overshoot: float = 0.0
     swing_accel_frac: float = 0.6  # fraction of the swing arc spent accelerating; the rest is at the impact speed
     accel_time: float = 0.3  # windup off: s to ramp from rest at the pre-lead point up to the impact speed
     # s after first contact over which the peak force is taken: only the impact. The hammer is coupled to the hand
@@ -357,25 +361,6 @@ class TaskCfg:
     through_tol: float = 0.003  # m: a kerf column is through when cut to within this of the loaf bottom
     board_solref: Tuple[float, float] = (0.02, 1.0)  # cutting board contact softness (wood)
     slice_end_delay: float = 0.6  # s the episode runs on after a success or a failure, so the consequence shows
-    # --- slice_tomato: a cherry tomato on the same board, cut with the same knife. Cutting is set by the pressing
-    # force: the tomato is a spring (tomato_stiffness) under the edge, so the force is how far the edge presses below
-    # the uncut surface. While the knife slides (cut_speed_min) with at least tomato_cut_force, the cut deepens with
-    # the distance slid, the faster the harder it presses (tomato_cut_rate per m slid at tomato_press_force, 0 at
-    # tomato_cut_force); with less, nothing is cut (the skin only dents); at tomato_crush_force the tomato bursts,
-    # whatever the knife is doing. The force settles where the cut keeps pace with the descent, so descending too
-    # steeply for the sliding (or not sliding) crushes it, and too shallow a finish never cuts through.
-    tomato_radius: float = 0.0125
-    tomato_stiffness: float = 500.0  # N/m
-    tomato_cut_force: float = 1.0  # N
-    tomato_crush_force: float = 4.0  # N
-    tomato_press_force: float = 2.5  # N the trace presses with (the middle of the window: 2 mm to 8 mm deep)
-    tomato_cut_rate: float = 0.15  # m of cut depth per m slid along the edge, at tomato_press_force
-    tomato_press_speed: float = 0.04  # m/s the trace's edge descends at most (pressing in at the start)
-    # The tomato is small and soft, so where the cut goes matters much less than with the loaf: anywhere through the
-    # middle two thirds splits it, and its flesh doesn't bind a blade that drifts or twists a little.
-    tomato_line_tol: float = 0.008
-    tomato_bind_deg: float = 30.0
-    tomato_bind_slack: float = 0.02
     # --- flick: toss an egg off a spatula into a bowl
     # Spatula: round handle, thin flat blade in line with it (half sizes: along the handle, across it, thickness).
     spatula_handle_len: float = 0.22
