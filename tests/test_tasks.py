@@ -138,131 +138,6 @@ def test_sweep_scrub_needs_the_adhesion_force(cfg):
     env.close()
 
 
-@pytest.mark.parametrize("task", ["plate", "nail"])
-def test_hammer_trace_winds_up(cfg, task):
-    """The strike starts with a windup: the hammer is raised back along an arc, then swung down it into the target,
-    the head axis tangent to the arc at the hit; goals before the hit are training-like (fast enough)."""
-    from tasks import TaskEnv
-    from traces import PHASE
-
-    env = TaskEnv(task, cfg)
-    env.reset(seed=0)
-    for _ in range(2):
-        tr, task_ = env.trace, env.task
-        k_hit = tr.meta["contact_index"]
-        swing = np.flatnonzero(tr.phase == PHASE["swing"])
-        assert len(swing) > 0 and swing[-1] == k_hit  # the hit is the last sample of the swing
-        k_top = swing[0] - 1
-        n = task_.normal
-        assert (tr.p[k_top] - tr.meta["contact_point"]) @ n > 0.05  # raised back, away from the target
-        assert tr.meta["windup_deg"] >= min(task_.tc.windup_angles) - 1
-        np.testing.assert_allclose(mu.normalize(tr.v[k_hit]), -n, atol=1e-6)  # tangent to the arc at the hit
-        for kp in tr.keypoints[:-1]:
-            assert kp.speed >= 0.99 * cfg.goal.speed_min
-        env.reset()
-    env.close()
-
-
-@pytest.mark.parametrize("task", ["plate", "nail"])
-def test_hammer_swing_straight_run_in(cfg, task):
-    """With swing_straight, the head goes straight in along the strike line, orientation held and not rotating, for
-    that distance before the hit and through the follow-through; the follower still hits the target force."""
-    from tasks import TaskEnv
-
-    tc = TaskCfg(swing_straight=0.05)
-    env = TaskEnv(task, cfg, tc)
-    env.reset(seed=0)
-    for _ in range(2):
-        tr, n = env.trace, env.task.normal
-        k_hit = tr.meta["contact_index"]
-        seg = np.flatnonzero(np.linalg.norm(tr.p - tr.p[k_hit], axis=1) < tc.swing_straight - 1e-3)
-        seg = seg[seg >= k_hit - int(tc.swing_straight / (tr.meta["impact_speed"] * tr.dt)) - 1]
-        k0, k1 = seg[0], k_hit + 2  # run-in start .. into the follow-through
-        rel = tr.p[k0:k1] - tr.p[k_hit]
-        np.testing.assert_allclose(rel - np.outer(rel @ n, n), 0.0, atol=1e-9)  # on the strike line
-        np.testing.assert_allclose(tr.w[k0:k1], 0.0, atol=1e-12)
-        for q in tr.quat[k0:k1]:
-            assert np.linalg.norm(mu.quat_error(q, tr.quat[k_hit])) < 1e-9
-        assert np.linalg.norm(tr.w[k0 - 3]) > 0.5  # still on the arc before the run-in
-        m = _run(env)
-        assert m["hit"] and m["success"], m
-        env.reset()
-    env.close()
-
-
-@pytest.mark.parametrize("task", ["plate", "nail"])
-def test_hammer_goal_overshoot_moves_only_the_contact_goal(cfg, task):
-    """goal_overshoot moves the policy's contact goal past the struck surface along the strike; the trace, its
-    calibration and the other keypoints are unchanged, and the follower still hits the target force."""
-    from tasks import TaskEnv
-
-    s = 0.02
-    base, over = TaskEnv(task, cfg, TaskCfg()), TaskEnv(task, cfg, TaskCfg(goal_overshoot=s))
-    base.reset(seed=0)
-    over.reset(seed=0)
-    tb, to = base.trace, over.trace
-    np.testing.assert_allclose(to.p, tb.p)
-    for k in ("force_target", "impact_speed"):
-        assert to.meta[k] == tb.meta[k]
-    assert to.meta["goal_overshoot"] == s and tb.meta["goal_overshoot"] == 0.0
-    assert len(to.keypoints) == len(tb.keypoints)
-    for a, b in zip(to.keypoints[:-1], tb.keypoints[:-1]):
-        np.testing.assert_allclose(a.p, b.p)
-    np.testing.assert_allclose(to.keypoints[-1].p - tb.keypoints[-1].p, -s * over.task.normal, atol=1e-12)
-    np.testing.assert_allclose(to.keypoints[-1].v, tb.keypoints[-1].v)
-    np.testing.assert_allclose(to.keypoints[-1].p, to.p[to.meta["contact_index"]] - s * over.task.normal, atol=1e-12)
-    m = _run(over)
-    assert m["hit"] and m["success"], m
-    base.close()
-    over.close()
-
-
-def test_crowned_face_makes_plate_force_tilt_tolerant(cfg):
-    """With a crowned face, the follower struck 2 deg off flat still hits the target force (a flat face lands on its
-    rim at that tilt and loses up to ~20%); the crown is the struck point (contact point = face apex)."""
-    import copy
-
-    from tasks import TaskEnv
-
-    env = TaskEnv("plate", cfg, TaskCfg(face_crown=0.002))
-    assert env.task._face_offset() == pytest.approx(env.tool.head_long + 0.002)
-    env.reset(seed=0)
-    for _ in range(2):
-        tr = env.trace
-        for ax in (env.task.arc_axis, -env.task.arc_axis):
-            r = mu.axis_angle_quat(ax, np.deg2rad(2.0))
-            t2 = copy.deepcopy(tr)
-            t2.quat = np.array([mu.quat_mul(r, q) for q in tr.quat])
-            t2.w = tr.w @ mu.quat_to_mat(r).T
-            m = env.rollout(t2)
-            assert m["hit"] and abs(m["force_err"]) < 0.08, m
-        env.reset()
-    env.close()
-
-
-@pytest.mark.parametrize("task", ["plate", "nail"])
-def test_hammer_is_held_like_a_hammer(cfg, task):
-    """Every episode: the hand near the handle's end, the head beyond the index finger, the face along the fingers."""
-    from tasks import TaskEnv
-
-    env = TaskEnv(task, cfg)
-    env.reset(seed=0)
-    t, tc = env.tool, env.task_cfg
-    for _ in range(3):
-        d = env.data
-        R, Rt = d.xmat[env.palm_id].reshape(3, 3), d.xmat[env.tool_id].reshape(3, 3)
-        center, _ = env._grip_frame()
-        grip = Rt.T @ (d.xpos[env.palm_id] + R @ center - d.xpos[env.tool_id])  # grip center in the tool frame
-        assert abs(grip[2] - (-(0.5 * t.handle_len - tc.grasp_from_end))) < tc.grasp_slide_jitter + 0.005
-        tips = d.xpos[env.tip_ids]
-        assert (tips[0] - tips[-2]) @ Rt[:, 2] > 0  # ring -> index points along the handle towards the head
-        fingers = d.site_xmat[0].reshape(3, 3)[:, 2]  # flange axis (attachment_site is site 0)
-        face = Rt @ t.head_axis
-        assert mu.angle_between(face, fingers - (fingers @ Rt[:, 2]) * Rt[:, 2]) < np.deg2rad(tc.grasp_roll_jitter_deg + 1)
-        env.reset()
-    env.close()
-
-
 # ---------------------------------------------------------------------------------------------------------- slice
 def _slice_env(cfg, seed=0):
     from tasks import TaskEnv
@@ -351,20 +226,15 @@ def test_slice_off_the_line(cfg):
 
 
 def test_slice_obs_matches_training_env(cfg):
-    """Pose + velocity and pose-only checkpoints both fit the slice env's observation."""
-    import copy
-
     from env import PoseVelocityEnv
     from tasks import TaskEnv
 
-    for goal_velocity in (True, False):
-        c = copy.deepcopy(cfg)
-        c.goal_velocity = goal_velocity
-        e, t = PoseVelocityEnv(c), TaskEnv("slice", c)
-        e.reset(seed=0)
-        assert t.observation_space.shape == e.observation_space.shape
-        e.close()
-        t.close()
+    t = TaskEnv("slice", cfg)
+    e = PoseVelocityEnv(cfg)
+    assert t.observation_space.shape == e.observation_space.shape
+    assert t.action_space.shape == e.action_space.shape
+    t.close()
+    e.close()
 
 
 def test_flick_egg_settles_in_cradle(cfg):

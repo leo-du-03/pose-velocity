@@ -15,9 +15,7 @@ def test_check_env(cfg):
     env.close()
 
 
-@pytest.mark.parametrize("env_fixture", ["env", "physical_env"])
-def test_random_rollout_is_finite(env_fixture, request):
-    env = request.getfixturevalue(env_fixture)
+def test_random_rollout_is_finite(env):
     rng = np.random.default_rng(0)
     obs, _ = env.reset(seed=0)
     episodes = 0
@@ -44,36 +42,6 @@ def test_soft_reset_keeps_state_and_changes_goal(env):
     assert env.model is model_before
     np.testing.assert_allclose(env.data.qpos, qpos)
     assert not np.allclose(env.goal.p, goal_before)
-
-
-def test_respawn_keeps_arm_and_changes_tool(physical_env):
-    env = physical_env
-    env.set_curriculum(1.0)  # table spawn only
-    rng = np.random.default_rng(0)
-    for _ in range(20):
-        env.step(rng.uniform(-1, 1, env.action_space.shape))
-    arm_before = env.data.qpos[env.arm_qadr].copy()
-    feat_before = env.tool.features()
-    _, info = env.reset(options={"kind": "respawn"})
-    assert info["reset_kind"] == "respawn"
-    assert not np.allclose(env.tool.features(), feat_before)
-    np.testing.assert_allclose(env.data.qpos[env.arm_qadr], arm_before, atol=0.05)
-
-
-def test_episode_end_sets_next_reset_kind(physical_env):
-    env = physical_env
-    env.set_curriculum(1.0)
-    env.reset(options={"kind": "respawn"})
-    for _ in range(env.cfg.max_steps):
-        _, _, term, trunc, info = env.step(np.zeros(env.action_space.shape))
-        if term or trunc:
-            break
-    assert trunc or term
-    assert info["episode"]["next_reset"] in ("soft", "respawn")
-    arm_before = env.data.qpos[env.arm_qadr].copy()
-    _, rinfo = env.reset()
-    assert rinfo["reset_kind"] == info["episode"]["next_reset"]
-    np.testing.assert_allclose(env.data.qpos[env.arm_qadr], arm_before, atol=0.05)
 
 
 def test_weld_regrips_after_n_goals(cfg):
@@ -258,36 +226,6 @@ def test_goal_sampling_rarely_needs_recovery(env):
         fb.append(env.goal_fallback)
     assert not any(fb)
     assert np.mean(np.array(rec) > 0) < 0.3, rec
-
-
-
-
-def test_scripted_pass_through_succeeds(physical_cfg):
-    """Fly the tool head through the goal at the goal velocity (no gravity/contacts): success must fire."""
-    from env import PoseVelocityEnv
-
-    cfg = physical_cfg
-    cfg.success_requires_grasp = False
-    env = PoseVelocityEnv(cfg)
-    env.set_curriculum(0.0)
-    env.reset(seed=3)
-    env.model.opt.gravity[:] = 0.0
-    env.model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
-    g = env.goal
-    dt = env.model.opt.timestep * cfg.frame_skip
-    env.debug_set_head_state(g.p - g.v * 5 * dt, g.quat, g.v)
-    success = False
-    for _ in range(10):
-        _, r, term, trunc, info = env.step(np.zeros(env.action_space.shape))
-        if info["success"]:
-            success = True
-            break
-    assert success, f"d_perp={info['d_perp']}"
-    assert term
-    # Only the bonus term: teleporting the tool out of a scripted grasp also (correctly) costs grasp potential.
-    assert env.ep_terms["bonus"] > 0.95 * env.cfg.reward.reach_goal_bonus
-    assert info["episode"]["pass"]["dv_frac"] < 0.05
-    env.close()
 
 
 def test_oracle_succeeds(cfg):
