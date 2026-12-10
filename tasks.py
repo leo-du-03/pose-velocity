@@ -1,4 +1,4 @@
-"""Task evaluation envs: hammer a plate, hammer a nail, sweep dirt off a board, slice a loaf or a cherry tomato in half,
+"""Task evaluation envs: hammer a plate, hammer a nail, sweep dirt off a board, slice a loaf in half,
 flick an egg off a spatula into a bowl.
 
 Each episode samples a task instance and builds a reference trace (traces.Trace) of head position, tool orientation
@@ -827,7 +827,17 @@ class HammerTask(Task):
         tr = self.build_trace(env, v, target)
         tr.meta.update(calib_speeds=speeds.tolist(), calib_forces=forces.tolist(), follower_force=f,
                        follower_force_err=err, follower_contact_speed=r.get("contact_speed", float("nan")))
+        self._overshoot_goal(tr)
         return tr
+
+    def _overshoot_goal(self, tr: Trace) -> None:
+        """Moves the policy's contact goal (the last keypoint) TaskCfg.goal_overshoot past the struck surface, along
+        the strike direction. Only the goal moves: the trace (which the reference follower tracks), its calibration
+        and the scoring are unchanged."""
+        s = self.tc.goal_overshoot
+        if s > 0:
+            tr.keypoints[-1].p = tr.keypoints[-1].p - s * self.normal  # -normal: the strike direction
+        tr.meta["goal_overshoot"] = s
 
     # ---------------------------------------------------------------- measurement
     def begin(self, env) -> None:
@@ -1343,9 +1353,6 @@ class SliceTask(Task):
                      line -> off the line (kerf drawn red, the halves stay shut); too shallow -> not through. Going too
                      deep is not a failure: the blade force on the board is only recorded (board_force)
     A clean cut through every column opens the halves.
-
-    The board, knife, instance sampling, binding and board checks are shared with TomatoSliceTask; the object (its
-    fixtures, cutting rule, trace and metrics) is what subclasses change.
     """
 
     name = "slice"
@@ -1794,164 +1801,6 @@ class SliceTask(Task):
                 "slice_ratio_mean": st["ratio_sum"] / st["ratio_n"] if st["ratio_n"] else float("nan")}
 
 
-def _hemisphere_verts(r: float, n: int = 10) -> list:
-    """Vertices of a hemisphere of radius r, flat face on x = 0, dome towards +x (a mesh's convex hull)."""
-    pts = [[0.0, 0.0, 0.0]]
-    for th in np.linspace(0.0, 0.5 * np.pi, n):  # angle from +x
-        for ph in np.linspace(0.0, 2 * np.pi, 2 * n, endpoint=False):
-            pts.append([r * np.cos(th), r * np.sin(th) * np.cos(ph), r * np.sin(th) * np.sin(ph)])
-    return [float(x) for p in pts for x in p]
-
-
-class TomatoSliceTask(SliceTask):
-    """Slice a cherry tomato in half on the same board, with the same knife and strokes.
-
-    The cut is set by force. The tomato is a spring under the edge (tomato_stiffness): the pressing force is how far
-    the edge is below the uncut surface (the sphere, or the floor of the cut so far). The force isn't applied to the
-    knife: the arm's velocity servos give way under a few newtons, so a knife the tomato pushed back on could never
-    press hard enough to crush it, whatever the policy did.
-      * not enough force (under tomato_cut_force): nothing is cut, the skin only dents -> not through
-      * enough force while the knife slides (cut_speed_min): the cut deepens with the distance slid, faster the
-        harder it presses (cut_rate: tomato_cut_rate at the trace's tomato_press_force). So the force settles where the
-        cut keeps up with the knife's descent: descending steeply for the sliding drives it up
-      * too much force (tomato_crush_force), however it comes (pressing too deep, or descending faster than the
-        sliding cuts, or not sliding at all): the tomato bursts -> crushed
-    Orientation and sideways motion matter less than for the loaf (tomato_bind_deg, tomato_bind_slack); the cut
-    must stay within tomato_line_tol of the middle, and the strokes reach far past it on both sides.
-    """
-
-    name = "slice_tomato"
-    half_names = ("tomato_a", "tomato_b")
-    open_angle = 1.2  # the halves roll over onto their backs
-    _TOMATO_RGBA = (0.86, 0.12, 0.08, 1.0)
-
-    def dims(self):
-        r = self.tc.tomato_radius
-        return (2 * r, 2 * r, 2 * r)
-
-    def tolerances(self):
-        tc = self.tc
-        return tc.tomato_bind_deg, tc.tomato_bind_slack, tc.tomato_line_tol
-
-    def _add_object(self, spec, base) -> None:
-        r = self.tc.tomato_radius
-        spec.add_mesh(name="tomato_half_mesh", uservert=_hemisphere_verts(r))
-        for name, sign in zip(self.half_names, (-1.0, 1.0)):
-            # Dome outwards; the flat face on the cut plane (a hair off it so the halves don't touch).
-            quat = [1.0, 0, 0, 0] if sign > 0 else [0.0, 0, 0, 1.0]
-            self._add_half(base, name, sign, 0.6 * r, type=_GEOM.mjGEOM_MESH, meshname="tomato_half_mesh",
-                           pos=[-sign * (0.6 * r - 0.0003), 0, r], quat=quat, density=1000.0,
-                           rgba=list(self._TOMATO_RGBA))
-        nocol = dict(contype=0, conaffinity=0, group=2)
-        base.add_geom(name="tomato_stem", type=_GEOM.mjGEOM_CYLINDER, size=[0.003, 0.0015, 0],
-                      pos=[0, 0, 2 * r + 0.001], rgba=[0.2, 0.55, 0.15, 1], **nocol)
-        base.add_geom(name="tomato_splat", type=_GEOM.mjGEOM_ELLIPSOID, size=[1.7 * r, 1.5 * r, 0.3 * r],
-                      pos=[0, 0, 0.25 * r], rgba=[0.6, 0.05, 0.03, 0.0], **nocol)
-
-    def _index_object(self, env) -> None:
-        m = env.model
-        self.stem_gid = mujoco.mj_name2id(m, OBJ.mjOBJ_GEOM, "tomato_stem")
-        self.splat_gid = mujoco.mj_name2id(m, OBJ.mjOBJ_GEOM, "tomato_splat")
-        self.cols = np.zeros(1)
-
-    def _object_state(self) -> dict:
-        return {"floor": 2 * self.tc.tomato_radius, "force": 0.0, "force_max": 0.0, "force_sum": 0.0,
-                "force_n": 0}
-
-    def _object_visuals(self, env) -> None:
-        """Burst when crushed: the halves vanish into a flat red splat."""
-        m, st = env.model, self.st
-        m.geom_rgba[self.half_gids] = self.half_rgba0
-        m.geom_rgba[self.half_gids, 3] = 0.0 if st["crushed"] else 1.0
-        m.geom_rgba[self.splat_gid, 3] = 1.0 if st["crushed"] else 0.0
-        m.geom_rgba[self.stem_gid, 3] = 0.0 if (st["crushed"] or self._opened()) else 1.0
-
-    def _through_level(self) -> float:
-        """The cut is through once its floor is this close to the board: the last of the skin under the cutting
-        pressure splits too."""
-        tc = self.tc
-        return tc.tomato_cut_force / tc.tomato_stiffness + tc.through_tol
-
-    def cut_rate(self, force: float) -> float:
-        """Cut depth per distance slid at this pressing force: tomato_cut_rate at the trace's tomato_press_force,
-        rising linearly from 0 at tomato_cut_force (pressing harder cuts faster, like Preston's law)."""
-        tc = self.tc
-        above = max(force - tc.tomato_cut_force, 0.0)
-        return tc.tomato_cut_rate * above / (tc.tomato_press_force - tc.tomato_cut_force)
-
-    def _release(self, env) -> None:
-        self.st["force"] = 0.0
-
-    def _cut(self, env, ln, ls, lz, v_t, v_n) -> None:
-        tc, st, d = self.tc, self.st, env.data
-        r = tc.tomato_radius
-        h2 = ln ** 2 + ls ** 2
-        over = h2 < r ** 2
-        if not over.any():
-            self._release(env)
-            return
-        surface = np.minimum(st["floor"], r + np.sqrt(np.maximum(r ** 2 - h2, 0.0)))
-        press = np.where(over, surface - lz, -np.inf)
-        i = int(np.argmax(press))
-        if press[i] <= 0.0:
-            self._release(env)
-            return
-        f = tc.tomato_stiffness * float(press[i])
-        st["force"] = f
-        st["force_max"] = max(st["force_max"], f)
-        if f >= tc.tomato_crush_force:
-            self._crush(env)
-            self._release(env)
-            return
-        vt = abs(float(v_t[i]))
-        if f >= tc.tomato_cut_force and vt >= tc.cut_speed_min:
-            st["floor"] = max(st["floor"] - self.cut_rate(f) * vt * env.model.opt.timestep, float(lz[i]))
-            st["force_sum"] += f
-            st["force_n"] += 1
-            st["line_off_max"] = max(st["line_off_max"], abs(float(ln[i])))
-            if abs(float(ln[i])) > self.tolerances()[2]:
-                st["off_line"] = True
-            if st["floor"] <= self._through_level():
-                self._cut_through(env)
-                self._release(env)
-
-    END_ABOVE_BOARD = 0.0015  # m: the trace's edge stops this far above the board (the cut is through by then)
-
-    def build_trace(self, env) -> Trace:
-        """The loaf's strokes, but the edge rides tomato_press_force deep below the floor of the cut, which the trace
-        predicts with the same cutting rule; strokes continue until the cut is through."""
-        tc, dt = self.tc, env.dt
-        k_t, r = tc.tomato_stiffness, tc.tomato_radius
-        press = tc.tomato_press_force / k_t
-        b = self._start_trace(env)
-        arc, speed, l_a, L_c = self._stroke_profile(env)
-        floor, z = 2 * r, 2 * r + tc.saw_entry
-        kps, tau, k = [], self._tau_range()[1], 0
-        while floor > self._through_level() and k < 12:
-            zs = np.empty(len(arc))
-            z_prev = z
-            for j, v in enumerate(speed):
-                z = max(floor - press, z - tc.tomato_press_speed * dt, self.END_ABOVE_BOARD)
-                zs[j] = z
-                f = k_t * (floor - z)
-                if f >= tc.tomato_cut_force and v >= tc.cut_speed_min:
-                    floor = max(floor - self.cut_rate(f) * v * dt, z)
-            vz = np.gradient(np.concatenate([[z_prev], zs]), dt)[1:]
-            tau = self._stroke(b, k, tau, arc, speed, zs, vz, kps, l_a, L_c)
-            k += 1
-        return self._finish_trace(env, b, tau, kps, n_strokes=k, press_force=tc.tomato_press_force)
-
-    def _cut_frac(self) -> float:
-        top, bottom = 2 * self.tc.tomato_radius, self._through_level()
-        return float(np.clip((top - self.st["floor"]) / (top - bottom), 0.0, 1.0))
-
-    def _object_metrics(self) -> dict:
-        st, tc = self.st, self.tc
-        return {"force_max": st["force_max"],
-                "force_cut_mean": st["force_sum"] / st["force_n"] if st["force_n"] else float("nan"),
-                "force_target": tc.tomato_press_force}
-
-
 SPATULA_UP = np.array([0.0, 1.0, 0.0])  # tool frame: normal of the spatula blade's top face (the cradle side)
 SPATULA_TIP = np.array([0.0, 0.0, 1.0])  # tool frame: along the blade, towards its tip
 
@@ -2378,5 +2227,4 @@ class FlickTask(Task):
         cam.elevation = -15.0
 
 
-TASKS = {"plate": PlateTask, "nail": NailTask, "sweep": SweepTask, "slice": SliceTask,
-         "slice_tomato": TomatoSliceTask, "flick": FlickTask}
+TASKS = {"plate": PlateTask, "nail": NailTask, "sweep": SweepTask, "slice": SliceTask, "flick": FlickTask}

@@ -1,13 +1,8 @@
 # pose-velocity
 
-A UR5e arm with a LEAP hand holds a randomly generated tool and moves it so that the **head center passes through a
-goal point, in a goal orientation, at a goal velocity**. The velocity need not point out of the head's face, so a goal
+A UR5e arm with a LEAP hand holds a randomly generated tool and moves it so that the head center passes through a
+goal point, in a goal orientation, at a goal velocity. The velocity need not point out of the head's face, so a goal
 can be a straight strike or a swipe where the tool faces one way and moves another.
-
-- **Stage A (default, `grip_mode = "weld"`):** the tool is welded to the palm at a random grasp and the policy controls
-  only the arm.
-- **Stage B (`grip_mode = "physical"`):** the hand must grasp the tool from the table and hold it. This works but is
-  not tuned.
 
 MuJoCo runs on CPU in subprocess workers; the policy is asymmetric PPO in PyTorch (CPU or CUDA). The recommended
 pipeline is: a scripted oracle, then DAgger behavior cloning of it (`bc.py`), then PPO fine-tuning (`train.py
@@ -46,8 +41,7 @@ python evaluate.py --policy oracle --episodes 100            # scripted oracle, 
 python evaluate.py --policy oracle --episodes 100 --level 1  # tightest tolerances, fastest goals, full swipe cone
 ```
 
-The oracle succeeds on about 75–80% of goals at both levels (100 episodes each, default tolerances). If it falls well
-below that after an env change, the env is broken, not the learner.
+The oracle should succeed on about 75–80% of goals at both levels (100 episodes each, default tolerances).
 
 **Train** (BC, then PPO fine-tuning):
 
@@ -80,7 +74,7 @@ python evaluate_tasks.py --task nail --ckpt runs/strike_bc/ckpt_best.pt --episod
 
 An episode is one goal, which gets one attempt. All values below are defaults in `config.py`.
 
-**Grip (weld).** The fingers are frozen closed and the tool is welded to the palm with its handle across the fingers,
+**Grip.** The fingers are frozen closed and the tool is welded to the palm with its handle across the fingers,
 slid up to `grasp_slide` (±70%) of the handle's half length from its center, at a random roll, head on a random side.
 Hand–tool collisions are off; the arm, table and floor still collide with the tool. Every `regrip_every` (8) goals
 brings a new tool and grasp, and the arm returns home.
@@ -134,59 +128,6 @@ normalization. 32 envs × 256 steps per update, 5 epochs of 4 minibatches, KL ea
 from `--lr` to `--lr-final` over each invocation. The last `--eval-envs` (2) envs act deterministically, stay out of
 the PPO batch, and drive the curriculum and `ckpt_best`.
 
-## Variants
-
-### Trajectory goals
-
-`--goal-mode trajectory` (`EnvCfg.goal_mode`, settings in `TrajCfg`) lets PPO learn from scratch, without behavior
-cloning, by giving it a path into the strike. The goal and success rule are unchanged; each episode also gets a smooth
-random reference, one sample per control step.
-- It is built in joint space, so every sample is reachable: a quintic from the current joints to the start of the
-  lead-in plus a random detour (`bump_rad`, growing with the level), then the lead-in through `p_g` at `v_g` and the
-  follow-through. References are checked against joint limits, `joint_v_max`, collisions and table clearance, and
-  their approach stays 1.5 × `eps_kp` from the goal pose. If none passes, the last resort is an unchecked reference
-  (`ep/ref_fallback`).
-- The actor also observes the reference now and `preview` steps ahead, and the joint reference (`joint_obs`).
-- The keypoint progress term becomes a tracking reward, `w_pos·exp(−d_ref/σ_pos) + w_vel·exp(−|v − v_ref| /
-  (σ_v·|v_g|))`. An episode also ends as `lost` when `d_ref > lost_dist` (15 cm).
-- Weld grip, pose + velocity goals only, with `joint_vel` or `head_twist` actions. `--policy oracle` here is
-  `traces.TraceFollower` on the reference (about 96% success in `joint_vel` at level 0).
-
-```bash
-python evaluate.py --policy oracle --goal-mode trajectory --action-mode joint_vel --episodes 100
-python train.py --device auto --name traj_jv --goal-mode trajectory --action-mode joint_vel
-```
-
-### Pose-only baselines and goal-velocity ablations
-
-These take the pose + velocity goal apart. All settings are saved in the checkpoint. Flags that change the observation
-(`--pose-only`, `--no-vel-obs`, `--pose-chain`, `--goal-mode`) must be set in `bc.py` (or a from-scratch `train.py`);
-`train.py --init-from` inherits them.
-
-| flag | what changes |
-|---|---|
-| `--pose-only hold` | No goal velocity in the observation or reward. Success after 10 (not necessarily consecutive) steps within tolerance, as in SimToolReal. Expert: `oracle.PoseOracle` |
-| `--pose-only touch` | As above, but the first step within tolerance succeeds and ends the episode |
-| `--no-vel-obs` | Velocity goal and reward kept, but the actor gets the pose-only observation (`v_g` goes to the critic) |
-| `--no-vel-reward` | `v_g` observed, but the attempt bonus is flat; success still needs the velocity |
-| `--pose-chain N` | With `touch`: the velocity spelled out as N timed pose sub-goals along the strike line after the lead-in point. Expert: `oracle.ChainPoseOracle` |
-
-`evaluate.py` scores every policy by the same rule at the attempt (pose, velocity, and both as `joint_ok`), so a
-pose-only policy's velocity at the attempt shows what a pose goal gives for free. `--dump` writes per-episode results
-for `analyze_ablation.py`. `eval_attempt_reward.py` compares checkpoints on the reward earned up to the attempt.
-
-```bash
-python bc.py --name bc_pose_hold --pose-only hold
-python train.py --init-from runs/bc_pose_hold/bc_latest.pt --name strike_bc_pose_hold --lr 1e-4
-python evaluate.py --ckpt runs/strike_bc_pose_hold/ckpt_best.pt --level 1 --episodes 200 --dump results/hold_s0.json
-python analyze_ablation.py results/ --bins
-```
-
-### SimToolReal baseline
-
-`strl_*.py` reproduce SimToolReal (pose goals reached one after another, joint-delta actions, PPO from scratch) in
-the same scene. See [STRL_BASELINE.md](STRL_BASELINE.md); a trained checkpoint is in `checkpoints/strl_seed0/`.
-
 ## Task evaluation
 
 `tasks.py` builds task envs on top of `PoseVelocityEnv`, each with a fixed tool and fixtures (settings in `TaskCfg`):
@@ -197,7 +138,6 @@ the same scene. See [STRL_BASELINE.md](STRL_BASELINE.md); a trained checkpoint i
 | `nail` | hammer | hit a vertical nail straight down with a target force | the face hits the nail head first, within 1.2 cm of its axis, force within 15% |
 | `sweep` | brush with a spring bristle pad | scrub a dirty patch; stronger dirt needs more force | at least 95% of the dirt removed |
 | `slice` | kitchen knife | saw a loaf in half along a marked line | cut through every column, on the line, without crushing the loaf or jamming the knife |
-| `slice_tomato` | kitchen knife | slice a cherry tomato in half | cut through with the pressing force between the cut and crush forces, near the middle |
 | `flick` | spatula | flick an egg off the spatula into a bowl | the egg comes to rest in the bowl |
 
 - Each episode samples an instance and a **trace** (head pose, velocity and angular velocity per control step,
@@ -206,6 +146,9 @@ the same scene. See [STRL_BASELINE.md](STRL_BASELINE.md); a trained checkpoint i
 - Policies only know single goals, so the env feeds them the trace's **keypoints** one at a time as ordinary goals
   (the impact for hammering, plus two windup goals; waypoints along strokes for sweeping and slicing). It advances
   when the head crosses the current keypoint's goal plane.
+- `--goal-overshoot M` (plate, nail) moves the impact goal M past the struck surface, along the strike. A policy that
+  slows down to stop at its goal (pose-only) then still has M to go when it hits. Only the goal the policy sees moves;
+  the trace, its calibration and the scoring are unchanged, so results compare directly with the same `--seed`.
 - Tools are held as a person would hold them (handle across the fingers, the face or edge pointing the way the
   knuckles do), not at the random training grasps.
 - `--layout in_dist` (default) places fixtures within the training goal region; `realistic` puts everything on the
@@ -250,9 +193,7 @@ Run `python <script> --help` for the full list; defaults live in `config.py`.
 | `evaluate.py` | Evaluation: success stats, viewer, video, `--dump` |
 | `traces.py` | Reference traces, their builders, and `TraceFollower` |
 | `tasks.py`, `evaluate_tasks.py` | Task envs and their evaluation script |
-| `analyze_ablation.py` | Mean ± std tables over `evaluate.py --dump` files, optionally binned |
 | `eval_attempt_reward.py` | Reward up to the attempt, compared across checkpoints |
-| `bench_sps.py` | Simulation throughput benchmark |
 | `strl_*.py`, `STRL_BASELINE.md` | The SimToolReal baseline |
 | `checkpoints/`, `results/` | The SimToolReal checkpoint, its evaluation outputs, and ablation dumps |
 | `tests/` | pytest suite |

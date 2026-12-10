@@ -26,22 +26,17 @@ only.
 
 ## Verify, in this order
 
-1. **Env tests** (6 tests: spaces, random rollout, goal at the current pose is reached, delta goals are reachable,
-   tolerance threshold, tool reuse):
-   ```bash
-   pytest -q tests/test_strl_env.py
-   ```
-2. **Scripted reference** – drives the joints to each goal's stored IK solution. It should reach ~96 % of goals at both
+1. **Scripted reference** – drives the joints to each goal's stored IK solution. It should reach ~96 % of goals at both
    3 cm and 1 cm, which shows the goals are reachable and the success check works:
    ```bash
    python strl_evaluate.py --policy qref --episodes 20 --tol 0.03
    python strl_evaluate.py --policy qref --episodes 20 --tol 0.01
    ```
-3. **Smoke train** (~1 min):
+2. **Smoke train** (~1 min):
    ```bash
    python strl_train.py --num-envs 4 --total-steps 30000 --name strl_smoke
    ```
-4. **Evaluate the included checkpoint** (see Results):
+3. **Evaluate the included checkpoint** (see Results):
    ```bash
    python strl_evaluate.py --ckpt checkpoints/strl_seed0/ckpt_best.pt --episodes 50 --tol 0.03
    mjpython strl_evaluate.py --ckpt checkpoints/strl_seed0/ckpt_best.pt --render human --realtime --episodes 3
@@ -136,8 +131,6 @@ evaluation, so with a single seed the effect of the window is inconclusive.
 | `strl_env.py` | `StrlEnv`, a subclass of `PoseVelocityEnv` that replaces the goals, reward, observations and DR |
 | `strl_train.py` | PPO training loop with the tolerance curriculum |
 | `strl_evaluate.py` | deterministic evaluation, scripted reference, viewer, video |
-| `tests/test_strl_env.py` | env tests |
-| `bench_sps.py` | env throughput benchmark |
 | `checkpoints/strl_seed0/ckpt_best.pt` | trained model (see Results) |
 | `results/strl_seed0/` | evaluation outputs |
 
@@ -162,19 +155,8 @@ evaluation, so with a single seed the effect of the window is inconclusive.
 - **Output (6)**: arm joint-target deltas in [-1, 1], scaled by 0.03 rad. The fingers stay fixed (the tool is welded).
 - Network: MLP 1024-1024-512-512 for actor and critic, initial action std 0.1.
 
-## Deviations from the paper
-
-- **No grasping stage**: the tool is welded, so the approach and lift reward terms are dropped. This is the point of the
-  comparison.
-- **PPO instead of SAPG** (SAPG needs thousands of parallel envs) and **MLP instead of LSTM** (for now).
-- **Arm speed 1.5 rad/s** instead of 0.15 rad/s, the same as the main env's `joint` action mode (`StrlCfg.arm_delta_scale`).
-  The initial action std is lowered from 1 to 0.1 so the exploration noise in joint speed matches the paper.
-- **Batch and curriculum cadence** scaled down for CPU training (comments in `strl_config.py`).
-- **Domain randomization off by default**: it is for sim-to-real; the main env has none and both are evaluated in
-  simulation.
-
 ## Troubleshooting
 
-- `mjpython` crash with `scene.py --view`: use `python scene.py --view`; `mjpython` is only for `--render human`.
+- `mjpython` crashes with `scene.py --view`: use `python scene.py --view`; `mjpython` is only for `--render human`.
 - Training stops when the Mac sleeps: run under `caffeinate -i` and keep the lid open; resume with `--resume`.
 - Tolerance stops tightening around 1.1-2 cm: expected for this model size and budget; see Results.
