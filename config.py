@@ -111,10 +111,10 @@ class CurriculumCfg:
     # would fire while the head is still lining up behind the goal (the oracle then succeeds 42% at level 0, vs 94%
     # at 0.06 and 100% at 0.03). Ends at the tightest eps_p.
     # eps_p and eps_theta_deg stay in the observation (the policy was trained with them) and in diagnostics.
-    eps_kp: Tuple[float, float] = (0.06, 0.03)
+    eps_kp: Tuple[float, float] = (0.06, 0.01)
     # Velocity tolerance as a fraction of the goal speed: |v_head - v_g| < eps_v_frac * |v_g|.
     # Always < 1, so a stationary head can never count as matching the goal velocity.
-    eps_v_frac: Tuple[float, float] = (0.6, 0.25)
+    eps_v_frac: Tuple[float, float] = (0.6, 0.15)
     eps_theta_deg: Tuple[float, float] = (60.0, 20.0)  # full rotation angle between tool and goal orientation
     # Max angle between the goal velocity and the head axis at the goal pose: small = strike out of the head's face,
     # 180 = any direction (swipes). Sampled uniformly within it.
