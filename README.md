@@ -101,10 +101,10 @@ for physical grip, a drop (`ep/dropped`). After an episode the physics state is 
 soft reset), unless it is time to regrip or the tool was lost.
 
 **Actions** (6 values in [-1, 1] with weld; 22 with physical grip), smoothed by an EMA (`action_ema = 0.8`):
-- `head_twist` (default): the head's linear and angular velocity (0.8 m/s, 2.5 rad/s at 1), mapped to joint velocities
+- `head_twist`: the head's linear and angular velocity (0.8 m/s, 2.5 rad/s at 1), mapped to joint velocities
   by damped least squares; the servo target `q + (kv/kp)·dq` turns the PD position servos into velocity servos.
 - `joint`: joint-target changes of up to `arm_action_scale` (0.03 rad) per step.
-- `joint_vel`: joint velocities up to `joint_v_max`, through the same velocity servo, with no IK at runtime. Its
+- `joint_vel` (default): joint velocities up to `joint_v_max`, through the same velocity servo, with no IK at runtime. Its
   observation adds the goal errors mapped through the head-Jacobian pseudo-inverse (`kin_obs`). For a joint-space
   policy, this is the mode that clones well.
 - Physical grip adds 16 hand joint-target changes.

@@ -175,7 +175,7 @@ class EnvCfg:
     # least squares. "joint": arm actions are changes to the joint-position targets. "joint_vel": arm actions are
     # joint velocities (a * joint_v_max), the servo targets set to q + lead * dq (the velocity servo head_twist uses,
     # without the IK).
-    action_mode: str = "head_twist"
+    action_mode: str = "joint_vel"
     # joint_vel: rad/s per arm joint at action 1. About the oracle's 99.5th percentile per joint, capped at
     # max_joint_speed (head_twist clips there too).
     joint_v_max: Tuple[float, ...] = (2.0, 2.0, 2.5, 3.0, 3.0, 3.0)
